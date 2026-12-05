@@ -336,6 +336,7 @@ def bloco_entrada() -> pd.DataFrame | None:
 # ==================== PÁGINA ====================
 st.set_page_config(page_title="ADAM  - Atualização de Valores", layout="wide")
 st.title("💰📈 ADAM - Assistente De Atualização Monetária")
+st.caption("v1.1.0 — entrada tolerante a planilhas reais")
 
 telemetria_da_pagina = registrar()
 exigir_consentimento(telemetria_da_pagina)
