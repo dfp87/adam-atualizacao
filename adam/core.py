@@ -16,6 +16,7 @@ data circula como data, não como texto.
 """
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime
 
@@ -27,6 +28,42 @@ from .config import Config
 CAMPOS_OBRIGATORIOS = ("saldoDebito", "saldoVariacaoSelic", "saldoJuros", "saldoTotal")
 CABECALHOS = {"Content-Type": "application/json", "Accept": "application/json"}
 STATUS_TRANSITORIOS = {429, 500, 502, 503, 504}
+COLUNAS_RESULTADO = ("id", "dataAtualizacao", "saldoDebito", "saldoVariacaoSelic",
+                     "saldoJuros", "saldoTotal", "status", "detalhe_erro")
+
+
+class ErroDeAPI(Exception):
+    """Erro devolvido pelo webservice do TCU, com a mensagem já legível.
+
+    O corpo inteiro fica em `.corpo`, para o log; a mensagem que aparece na tela
+    é só o texto de dentro de `violacoes`.
+    """
+
+    def __init__(self, corpo: str):
+        self.corpo = corpo
+        super().__init__(mensagem_da_api(corpo))
+
+
+def mensagem_da_api(corpo: str) -> str:
+    """Extrai a mensagem útil do retorno de erro do TCU.
+
+    O webservice devolve `{"violacoes": [{"mensagem": "..."}]}`; antes, o app
+    mostrava esse JSON inteiro na coluna de status.
+    """
+    texto = str(corpo)
+    try:
+        dados = json.loads(texto)
+    except (ValueError, TypeError):
+        return texto[:300]
+    if isinstance(dados, dict):
+        violacoes = dados.get("violacoes") or []
+        mensagens = [str(v["mensagem"]) for v in violacoes
+                     if isinstance(v, dict) and v.get("mensagem")]
+        if mensagens:
+            return "; ".join(mensagens)
+        if dados.get("mensagem"):
+            return str(dados["mensagem"])
+    return texto[:300]
 
 
 def montar_parcelas(grupo: pd.DataFrame) -> list[dict]:
@@ -63,7 +100,7 @@ def enviar(payload: dict, cfg: Config, pausa: float = 0.0, sessao=None) -> dict:
             if resposta.status_code in STATUS_TRANSITORIOS:
                 raise requests.HTTPError("HTTP %s" % resposta.status_code)
             if resposta.status_code != 200:
-                raise Exception(resposta.text)
+                raise ErroDeAPI(resposta.text)
             dados = resposta.json()
             for campo in CAMPOS_OBRIGATORIOS:
                 if campo not in dados:
@@ -104,11 +141,36 @@ def log_lancamentos(id_devedor: str, grupo: pd.DataFrame, payload: dict,
     return registros
 
 
+def validar_data_de_atualizacao(df_lancamentos: pd.DataFrame, data_atualizacao: str) -> None:
+    """Recusa data de atualização anterior ao último lançamento.
+
+    A API responde erro em todos os devedores nesse caso; melhor barrar antes,
+    dizendo ao usuário a data mínima válida.
+    """
+    if df_lancamentos.empty:
+        return
+    try:
+        pedida = pd.to_datetime(data_atualizacao, dayfirst=True, errors="coerce")
+        maior = pd.to_datetime(df_lancamentos["dataFato"], errors="coerce").max()
+    except (ValueError, TypeError, KeyError):
+        return
+    if pd.isna(pedida) or pd.isna(maior):
+        return
+    if pedida < maior:
+        raise ValueError(
+            "A data de atualização (%s) é anterior ao último lançamento da planilha (%s). "
+            "Escolha uma data a partir de %s."
+            % (pedida.strftime("%d/%m/%Y"), maior.strftime("%d/%m/%Y"),
+               maior.strftime("%d/%m/%Y")))
+
+
 def calcular_por_devedor(df_lancamentos: pd.DataFrame, data_atualizacao: str,
                          aplica_juros: bool = True, progress_callback=None,
                          cfg: Config | None = None, sessao=None):
     """Processa os lançamentos por devedor e devolve (resultado, log)."""
     cfg = cfg or Config()
+    validar_data_de_atualizacao(df_lancamentos, data_atualizacao)
+
     dados = df_lancamentos.copy()
     dados["id"] = dados["id"].astype(str).str.strip()
     grupos = list(dados.groupby("id", dropna=False))
@@ -123,12 +185,13 @@ def calcular_por_devedor(df_lancamentos: pd.DataFrame, data_atualizacao: str,
 
             resultados.append({
                 "id": str(id_devedor),
-                "dataAtualizacao": resposta["data"],
+                "dataAtualizacao": resposta.get("data") or data_atualizacao,
                 "saldoDebito": resposta["saldoDebito"],
                 "saldoVariacaoSelic": resposta["saldoVariacaoSelic"],
                 "saldoJuros": resposta["saldoJuros"],
                 "saldoTotal": resposta["saldoTotal"],
                 "status": "Ok",
+                "detalhe_erro": None,
             })
             logs.extend(log_lancamentos(str(id_devedor), grupo, payload, resposta))
 
@@ -138,12 +201,13 @@ def calcular_por_devedor(df_lancamentos: pd.DataFrame, data_atualizacao: str,
                 "dataAtualizacao": data_atualizacao,
                 "saldoTotal": None,
                 "status": "ERRO: %s" % erro,
+                "detalhe_erro": getattr(erro, "corpo", str(erro)),
             })
 
         if progress_callback:
             progress_callback(indice + 1, total)
 
-    df_resultado = pd.DataFrame(resultados)
+    df_resultado = pd.DataFrame(resultados, columns=list(COLUNAS_RESULTADO))
     df_log = pd.DataFrame(logs)
     if not df_resultado.empty:
         df_resultado["id"] = df_resultado["id"].astype("string")

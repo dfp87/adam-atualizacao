@@ -131,7 +131,7 @@ def _vazio_estrito(valor) -> bool:
     return False
 
 
-def para_numero(valor, nulo=0.0) -> float:
+def para_numero(valor, nulo: float | None = 0.0) -> float | None:
     """Converte valor monetário em texto para float.
 
     Entende o formato brasileiro ("1.847,00") e o internacional ("1,847.00").
@@ -141,7 +141,11 @@ def para_numero(valor, nulo=0.0) -> float:
         return nulo
     if isinstance(valor, (int, float)):
         return float(valor)
-    texto = re.sub(r"[^\d,.\-]", "", str(valor)).strip()
+    bruto = str(valor).strip()
+    # notação contábil: "(1.500,00)" é negativo. Sem isso, o crédito entrava
+    # como débito, porque os parênteses eram descartados junto com o resto.
+    negativo_em_parenteses = bruto.startswith("(") and bruto.endswith(")")
+    texto = re.sub(r"[^\d,.\-]", "", bruto).strip()
     if not texto or texto in {"-", ".", ","}:
         return nulo
     ultima_virgula = texto.rfind(",")
@@ -151,9 +155,10 @@ def para_numero(valor, nulo=0.0) -> float:
     elif ultimo_ponto > ultima_virgula:               # 1,847.00
         texto = texto.replace(",", "")
     try:
-        return float(texto)
+        numero = float(texto)
     except ValueError:
         return nulo
+    return -abs(numero) if negativo_em_parenteses else numero
 
 
 def _vazio(valor) -> bool:

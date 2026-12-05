@@ -140,6 +140,9 @@ def calcular(df_processado: pd.DataFrame, data_atualizacao: date, aplica_juros: 
     barra = st.progress(0, text="Iniciando...")
     linha_status = st.empty()
     inicio = time.time()
+    # o relógio do cálculo é o do início; antes ele era reescrito no fim e a tela
+    # mostrava sempre "Tempo total: 0.00s"
+    st.session_state.inicio_calculo = inicio
 
     def progresso(atual: int, total: int) -> None:
         percentual = int(atual / total * 100) if total else 100
@@ -183,7 +186,17 @@ def calcular(df_processado: pd.DataFrame, data_atualizacao: date, aplica_juros: 
         st.session_state.df_resultado = df_resultado
         st.session_state.df_log = df_log
         st.session_state.calculo_realizado = True
-        st.session_state.start_time = time.time()
+        st.session_state.start_time = inicio
+
+        ok = int((df_resultado["status"] == "Ok").sum())
+        falhas = len(df_resultado) - ok
+        if falhas:
+            st.warning("%d de %d devedor(es) ficaram com erro. A coluna status diz o motivo "
+                       "e a coluna detalhe_erro guarda a resposta completa da API."
+                       % (falhas, len(df_resultado)))
+        else:
+            st.success("Todos os %d devedores foram calculados." % ok)
+
         tel.registrar("processamento_concluido", "Fim do processamento dos cálculos de "
                                                  "atualização monetária e juros")
 
@@ -197,9 +210,18 @@ def bloco_resultados(tel: telemetria.Telemetria) -> None:
     df_log = st.session_state.df_log
     decorrido = time.time() - st.session_state.start_time
 
-    st.success("Cálculo finalizado com sucesso!")
+    ok = int((df_resultado["status"] == "Ok").sum())
+    falhas = len(df_resultado) - ok
+    if falhas:
+        st.warning("Cálculo concluído com %d de %d devedor(es) em erro." % (falhas, len(df_resultado)))
+    else:
+        st.success("Cálculo finalizado com sucesso!")
     st.text("Tempo total: %.2fs" % decorrido)
-    st.text("Indivíduos: %d" % len(df_resultado))
+    st.text("Indivíduos: %d | Ok: %d | com erro: %d" % (len(df_resultado), ok, falhas))
+
+    if falhas:
+        with st.expander("❌ Ver devedores com erro (%d)" % falhas):
+            st.dataframe(df_resultado[df_resultado["status"] != "Ok"][["id", "status"]])
 
     st.subheader("📊 Resultado por Indivíduo")
     st.dataframe(df_resultado)
@@ -284,12 +306,28 @@ def bloco_entrada() -> pd.DataFrame | None:
 
     try:
         with st.spinner("Processando a base de dados..."):
-            processado = planilha.preprocessar(bruto)
+            processado, relatorio = planilha.preprocessar_com_relatorio(bruto)
     except Exception as erro:
         st.error("Erro no pré-processamento: %s" % erro)
         st.stop()
 
-    st.success("Pré-processamento concluído!")
+    descartadas = relatorio["descartadas"]
+    st.success("Pré-processamento concluído: %d de %d linha(s) aproveitada(s)."
+               % (len(processado), relatorio["linhas_original"]))
+
+    if descartadas:
+        st.warning("%d linha(s) descartada(s) — confira na planilha antes de calcular."
+                   % len(descartadas))
+        with st.expander("Ver as %d linha(s) descartada(s)" % len(descartadas)):
+            st.dataframe(pd.DataFrame(descartadas, columns=["linha do Excel", "motivo"]),
+                         hide_index=True)
+
+    if processado.empty:
+        st.error("Nenhuma linha aproveitável: todas foram descartadas. Confira se a "
+                 "planilha tem as colunas de identificação, data e valor preenchidas.")
+        st.stop()
+
+    st.session_state.data_minima = relatorio["data_minima"]
     st.subheader("Dados após padronização")
     st.dataframe(processado.head(10))
     return processado
@@ -330,8 +368,15 @@ df_processado = bloco_entrada()
 
 if df_processado is not None:
     st.subheader("📅 Data de referência para atualização")
+    minima = st.session_state.get("data_minima")
+    minima_data = minima.date() if hasattr(minima, "date") else minima
+    if minima_data and minima_data > date.today():
+        st.info("O último lançamento da planilha é de %s. A data de atualização não pode "
+                "ser anterior a ela." % minima_data.strftime("%d/%m/%Y"))
+    data_padrao = max(date.today(), minima_data) if minima_data else date.today()
     data_atualizacao = st.date_input("Data da atualização monetária e juros",
-                                     value=date.today(), format="DD/MM/YYYY")
+                                     value=data_padrao, min_value=minima_data,
+                                     format="DD/MM/YYYY")
     aplica_juros = st.checkbox("Aplicar juros", value=True)
 
     if not aceite_termos:
