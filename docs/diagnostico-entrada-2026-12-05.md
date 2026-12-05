@@ -60,3 +60,25 @@ entrada que o app não tolera ou de falha transitória da API.
 
 **E. Regressão**
 13. Levar os 13 casos acima para `tests/` como testes (entrada + mensagens), sem depender da API.
+
+## Aplicado em 05/12/2026
+
+Commit `8d81467`, 18 testes novos (`tests/test_entrada_hostil.py`), suíte de 23 para 41.
+Publicado em `adam-atualizacao.streamlit.app` na versão **v1.1.0**.
+
+### Armadilha do deploy no Streamlit Community Cloud
+
+Depois do push, a tela mostrou `module 'adam.planilha' has no attribute
+'preprocessar_com_relatorio'`. O `app.py` novo estava no ar (o texto da tela era novo), mas o
+`adam.planilha` em `sys.modules` era o objeto antigo: o Cloud sincroniza os arquivos e reexecuta
+o ponto de entrada a cada rerun **sem reiniciar o processo Python**. O `runpy` relê o `app.py`;
+o `import adam.planilha` devolve o módulo já carregado.
+
+Saída: `streamlit_app.py` compara a assinatura (mtime e tamanho) dos `.py` de `adam/` e `nucleo/`
+com a da última execução guardada em `sys` e, quando muda, remove os dois pacotes do cache antes de
+executar a página. Custo desprezível e o deploy passa a se corrigir sozinho; sem isso, a única
+saída é o Reboot manual no painel do Cloud.
+
+Conferência externa: `st.caption("v1.1.0 — entrada tolerante a planilhas reais")` no topo da
+página, para saber qual build está no ar sem abrir o painel.
+
